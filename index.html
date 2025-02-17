@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>state machine</title>
+    <style>
+      body { margin: 0; background: #222; color: #eee; font: 14px sans-serif; display: flex; }
+      #side { width: 260px; padding: 10px; }
+      #side textarea { width: 100%; height: 260px; font: 13px monospace; background: #111; color: #eee; }
+      #side input { width: 100%; font: 16px monospace; }
+      #side label { display: block; margin-top: 10px; }
+      #status { margin-top: 10px; font-weight: bold; }
+      #err { color: #f66; white-space: pre; font: 12px monospace; }
+      canvas { display: block; }
+    </style>
+  </head>
+  <body>
+    <div id="side">
+      <label>machine</label>
+      <textarea id="spec" spellcheck="false">start q0
+accept q2
+q0 a q1
+q1 b q1
+q1 c q1
+q1 d q2</textarea>
+      <label>input</label>
+      <input id="str" autocomplete="off" />
+      <div id="status"></div>
+      <div id="err"></div>
+    </div>
+    <canvas id="c" width="900" height="600"></canvas>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
