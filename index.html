@@ -2,33 +2,25 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>state machine</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>regex visualizer</title>
+    <!-- A web recreation of the regex visualizer/debugger by @zack_overflow (originally Zig + sokol). -->
     <style>
-      body { margin: 0; background: #222; color: #eee; font: 14px sans-serif; display: flex; }
-      #side { width: 260px; padding: 10px; }
-      #side textarea { width: 100%; height: 260px; font: 13px monospace; background: #111; color: #eee; }
-      #side input { width: 100%; font: 16px monospace; }
-      #side label { display: block; margin-top: 10px; }
-      #status { margin-top: 10px; font-weight: bold; }
-      #err { color: #f66; white-space: pre; font: 12px monospace; }
-      canvas { display: block; }
+      html, body { margin: 0; height: 100%; background: #171820; overflow: hidden; }
+      canvas { position: fixed; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+      #ui { cursor: default; }
+      .field {
+        position: fixed; left: 0; top: 0; width: 60vw; height: 32px;
+        opacity: 0; pointer-events: none; border: 0; padding: 0; margin: 0;
+        background: transparent; color: transparent; caret-color: transparent;
+        font: 16px monospace; outline: none;
+      }
     </style>
   </head>
   <body>
-    <div id="side">
-      <label>machine</label>
-      <textarea id="spec" spellcheck="false">start q0
-accept q2
-q0 a q1
-q1 b q1
-q1 c q1
-q1 d q2</textarea>
-      <label>input</label>
-      <input id="str" autocomplete="off" />
-      <div id="status"></div>
-      <div id="err"></div>
-    </div>
-    <canvas id="c" width="900" height="600"></canvas>
+    <canvas id="ui"></canvas>
+    <input id="re" class="field" aria-label="Regular expression" autocomplete="off" spellcheck="false" />
+    <input id="str" class="field" aria-label="Test string" autocomplete="off" spellcheck="false" />
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
