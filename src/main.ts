@@ -1,15 +1,19 @@
 import '@fontsource/roboto/latin-300.css';
 import { compile, layout, type Graph, type GNode } from './regex';
+import { Lightning } from './lightning';
 import { FLASH_TIME, Sim, type Fx } from './sim';
 
 const FONT = 'Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif';
 const REF_S = 121.3; // node spacing in the reference layout
 const DEFAULT_RE = 'hi (foo|bar|baz) !+';
 
+const glCanvas = document.getElementById('gl') as HTMLCanvasElement;
 const uiCanvas = document.getElementById('ui') as HTMLCanvasElement;
 const reInput = document.getElementById('re') as HTMLInputElement;
 const strInput = document.getElementById('str') as HTMLInputElement;
 const ctx = uiCanvas.getContext('2d')!;
+
+const lightning = new Lightning(glCanvas);
 
 // ---- state -----------------------------------------------------------------
 
@@ -53,6 +57,7 @@ function relayout() {
   baseline = Math.max(Math.min(DH - below, (DH - above - below) / 2 + above), above);
   const graphW = (graph.cols - 1) * S;
   layout(graph, (DW - graphW) / 2, baseline, S);
+  lightning.setGraph(graph, unit());
 }
 
 function resize() {
@@ -60,7 +65,9 @@ function resize() {
   dpr = Math.min(window.devicePixelRatio || 1, 2);
   zoom = clamp(Math.min(W / 1386, H / 720), 0.5, 1.6);
   DW = W / zoom; DH = H / zoom;
-  uiCanvas.width = Math.round(W * dpr); uiCanvas.height = Math.round(H * dpr);
+  for (const c of [glCanvas, uiCanvas]) {
+    c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+  }
   if (graph) { relayout(); sim.snap(); }
 }
 
@@ -148,8 +155,12 @@ const css = (c: RGB, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
 function disc(x: number, y: number, r: number, pal: Pal, heat: number, ringAlpha: number, inner: number) {
   if (r < 0.5) return;
   const outer = mix(pal.outer, HOT, heat), inn = mix(pal.inner, HOT, heat), line = mix(pal.line, HOT, heat * 0.8);
+  // translucent outer band lets the lightning underneath glint through
   ctx.fillStyle = css(outer, ringAlpha);
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = css(line, 0.35);
+  ctx.lineWidth = Math.max(0.6, r * 0.045);
+  ctx.beginPath(); ctx.arc(x, y, r - ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
   ctx.fillStyle = css(inn);
   ctx.beginPath(); ctx.arc(x, y, r * inner, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = css(line, 0.7);
@@ -170,18 +181,7 @@ function label(n: GNode, r: number) {
 
 function drawScene() {
   ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, 0, 0);
-  ctx.fillStyle = '#171820';
-  ctx.fillRect(0, 0, DW, DH);
-
-  // edges: plain curves for now
-  ctx.strokeStyle = 'rgba(26, 204, 226, 0.45)';
-  ctx.lineWidth = 2.5 * unit();
-  for (const e of graph.edges) {
-    ctx.beginPath();
-    ctx.moveTo(e.ax, e.ay);
-    ctx.quadraticCurveTo(e.cx, e.cy, e.bx, e.by);
-    ctx.stroke();
-  }
+  ctx.clearRect(0, 0, DW, DH);
 
   const r = S * 0.25;
   for (const n of graph.nodes) {
@@ -237,10 +237,13 @@ setGraph(compile(reInput.value));
 focusField(strInput);
 
 let last = performance.now();
+let boltTime = 17;
 function frame(now: number) {
   const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
   last = now;
   sim.update(dt);
+  boltTime += dt;
+  lightning.draw(boltTime, DW, DH);
   drawScene();
   requestAnimationFrame(frame);
 }
