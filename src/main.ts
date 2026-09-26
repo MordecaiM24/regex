@@ -30,14 +30,23 @@ let fontReady = false;
 let W = 0, H = 0, dpr = 1, zoom = 1, DW = 0, DH = 0;
 let S = REF_S;
 const unit = () => S / REF_S;
+const coarse = matchMedia('(pointer: coarse)').matches;
 
-let baseline = 467;
-const gapRe = 120, gapStr = 102;
+// vertical rhythm below the baseline (tightens up when the window is short,
+// e.g. a phone with its keyboard open)
+let baseline = 467, gapRe = 120, gapStr = 102;
+
+// camera: when the machine is wider than the window, the view pans to follow
+// the live threads (or your finger)
+let camX = 0, camMax = 0, camManual = false, focusX = 0;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-// "comically explosive" mode: whatever was chosen last time
-let comical = (() => { try { return localStorage.getItem('boom') === '1'; } catch { return false; } })();
+const params = new URLSearchParams(location.search);
+
+// "comically explosive" mode: ?boom=1 in the URL, else whatever was chosen last time
+const stored = (() => { try { return localStorage.getItem('boom'); } catch { return null; } })();
+let comical = params.has('boom') ? params.get('boom') === '1' : stored === '1';
 
 // blasts knock nodes about; they spring back (offset x,y and velocity x,y per node)
 let koff = new Float32Array(0), kvel = new Float32Array(0), kActive = false;
@@ -95,14 +104,18 @@ const fx: Fx = {
       kvel[n.id * 2] += (Math.random() - 0.5) * 500 * k; kvel[n.id * 2 + 1] -= (200 + Math.random() * 500) * k;
       kActive = true;
     }));
-    particles.finale(DW / 2, DH * 0.4, k);
+    particles.finale(camX + DW / 2, DH * 0.4, k);
   },
 };
 
 function setComical(on: boolean) {
   comical = on;
   try { localStorage.setItem('boom', on ? '1' : '0'); } catch { /* private mode */ }
+  syncUrl();
 }
+
+reInput.value = params.get('re') ?? DEFAULT_RE;
+strInput.value = params.get('s') ?? '';
 
 function setGraph(g: Graph) {
   graph = g;
@@ -111,29 +124,70 @@ function setGraph(g: Graph) {
   sim = new Sim(graph, fx, unit);
   sim.replay(strInput.value);
   sim.snap();
+  focusX = graph.nodes[graph.starts[0]].x;
+  camManual = false;
+  camX = camTarget();
 }
 
 function relayout() {
-  const marginX = 86;
-  const below = gapRe + gapStr + 31;
-  S = Math.min(REF_S, (DW - 2 * marginX) / Math.max(1, graph.cols - 1));
-  if (graph.rows > 1) S = Math.min(S, Math.max((DH - below - 74) / (graph.rows - 1), 34));
+  const marginX = Math.min(86, DW * 0.09);
+  const roomy = clamp((DH - 420) / 300, 0, 1);
+  gapRe = 78 + 42 * roomy; gapStr = 62 + 40 * roomy;
+  const below = gapRe + gapStr + 16 + 15 * roomy; // 253 in the reference frame
+
+  // nodes never get smaller than a comfortable tap-sized dot; if the machine
+  // doesn't fit at that size, the camera pans instead
+  const minS = Math.min(REF_S, 58 / zoom);
+  S = Math.min(REF_S, Math.max((DW - 2 * marginX) / Math.max(1, graph.cols - 1), minS));
+  if (graph.rows > 1) S = Math.min(S, Math.max((DH - below - 74) / (graph.rows - 1), 34 / zoom));
+
+  // the reference frame is 1386x720 with the baseline 253 above the bottom;
+  // taller windows keep that bottom-heavy feel instead of hugging the floor
   const above = (graph.rows - 1) * S + S * 0.372 + 14;
-  baseline = Math.max(Math.min(DH - below, (DH - above - below) / 2 + above), above);
+  baseline = Math.max(Math.min(DH - below, (DH - above - below) / 2 + above + 83 * roomy), above);
+
   const graphW = (graph.cols - 1) * S;
-  layout(graph, (DW - graphW) / 2, baseline, S);
+  const overflow = graphW + 2 * marginX > DW + 1;
+  camMax = overflow ? graphW + 2 * marginX - DW : 0;
+  layout(graph, overflow ? marginX : (DW - graphW) / 2, baseline, S);
   lightning.setGraph(graph, unit());
 }
 
+function camTarget(): number {
+  if (!camMax) return 0;
+  let lo = Infinity, hi = -Infinity;
+  for (const c of sim.cursors) {
+    const x = graph.nodes[c.node].x;
+    lo = Math.min(lo, x); hi = Math.max(hi, x);
+  }
+  // no live threads: stay where the last one died
+  if (lo <= hi) focusX = hi - lo > DW * 0.7 ? lo + DW * 0.3 : (lo + hi) / 2;
+  return clamp(focusX - DW * 0.47, 0, camMax);
+}
+
+let tallest = 0; // tallest viewport seen: lets us tell when a soft keyboard is up
+function keyboardUp() { return H < tallest - 120; }
+
 function resize() {
-  W = window.innerWidth; H = window.innerHeight;
+  const vv = window.visualViewport;
+  const w = window.innerWidth, h = vv ? vv.height : window.innerHeight;
+  for (const c of [glCanvas, uiCanvas]) {
+    c.style.top = (vv ? vv.offsetTop : 0) + 'px';
+    c.style.height = h + 'px';
+  }
+  if (w === W && h === H) return;
+  if (w !== W) tallest = 0; // rotated
+  W = w; H = h;
+  tallest = Math.max(tallest, H);
   dpr = Math.min(window.devicePixelRatio || 1, 2);
-  zoom = clamp(Math.min(W / 1386, H / 720), 0.5, 1.6);
+  // phones in portrait get a fixed, readable scale (it must not change when the keyboard opens)
+  const floor = W < 700 ? 0.68 : 0.5;
+  zoom = clamp(Math.min(W / 1386, H / 720), floor, 1.6);
   DW = W / zoom; DH = H / zoom;
   for (const c of [glCanvas, uiCanvas]) {
     c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
   }
-  if (graph) { relayout(); sim.snap(); }
+  if (graph) { relayout(); sim.snap(); camX = camTarget(); }
 }
 
 function onRegexChange() {
@@ -144,11 +198,28 @@ function onRegexChange() {
   } catch {
     reError = true; // keep showing the last good machine
   }
+  syncUrl();
+}
+
+function syncUrl() {
+  const q = new URLSearchParams();
+  if (reInput.value !== DEFAULT_RE) q.set('re', reInput.value);
+  if (strInput.value) q.set('s', strInput.value);
+  if (comical) q.set('boom', '1');
+  const qs = q.toString();
+  history.replaceState(null, '', qs ? '?' + qs : location.pathname);
 }
 
 // ---- text lines ------------------------------------------------------------
 
-interface Line { x: number; base: number; size: number; glyphs: string[]; xs: number[]; off: number; }
+interface Line { x: number; base: number; size: number; glyphs: string[]; xs: number[]; cs: number[]; off: number; }
+
+/** One entry per UTF-16 unit (matching input selection offsets); a surrogate pair is drawn by its first half. */
+function glyphsOf(text: string): string[] {
+  const out: string[] = [];
+  for (const ch of text) { out.push(ch); for (let k = 1; k < ch.length; k++) out.push(''); }
+  return out;
+}
 
 const widths = new Map<string, number>();
 function charWidth(ch: string): number {
@@ -166,22 +237,28 @@ function charWidth(ch: string): number {
 function lineFor(input: HTMLInputElement): Line {
   const isRe = input === reInput;
   const text = isRe ? '/' + input.value + '/' : input.value;
-  const x = 70;
+  const x = Math.min(70, DW * 0.06);
   let size = 31;
   const track = 0.172;
   let total = 0;
-  const glyphs = [...text];
-  for (const g of glyphs) total += charWidth(g) + track;
+  const glyphs = glyphsOf(text);
+  const adv = (g: string) => (g ? charWidth(g) + track : 0);
+  for (const g of glyphs) total += adv(g);
   const room = DW - 2 * x - 20;
   if (total * size > room) size = Math.max(10, room / total);
-  const xs: number[] = [];
-  let pen = x;
+  // pen position of every glyph (xs) and of the caret before it (cs); when the
+  // caret sits at the end of the regex, the closing slash steps aside for it
+  const gapAt = isRe && active === reInput && (input.selectionEnd ?? 0) === input.value.length ? text.length - 1 : -1;
+  const xs: number[] = [], cs: number[] = [];
+  let pen = x, i = 0;
   for (const g of glyphs) {
+    cs.push(pen);
+    if (i++ === gapAt) pen += size * 0.5;
     xs.push(pen);
-    pen += (charWidth(g) + track) * size;
+    pen += adv(g) * size;
   }
-  xs.push(pen);
-  return { x, base: baseline + (isRe ? gapRe : gapRe + gapStr), size, glyphs, xs, off: isRe ? 1 : 0 };
+  xs.push(pen); cs.push(pen);
+  return { x, base: baseline + (isRe ? gapRe : gapRe + gapStr), size, glyphs, xs, cs, off: isRe ? 1 : 0 };
 }
 
 function drawLine(input: HTMLInputElement) {
@@ -190,15 +267,25 @@ function drawLine(input: HTMLInputElement) {
   ctx.font = `300 ${L.size}px ${FONT}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
+  const focused = active === input;
+  const live = document.activeElement === input;
+  const a = (input.selectionStart ?? 0) + L.off, b = (input.selectionEnd ?? 0) + L.off;
+  if (focused && b > a) {
+    ctx.fillStyle = 'rgba(40, 200, 220, 0.28)';
+    ctx.fillRect(L.xs[a] - 1, L.base - L.size * 0.92, L.xs[b] - L.xs[a], L.size * 1.22);
+  }
   ctx.fillStyle = isRe && reError ? '#ff8a73' : '#ffffff';
-  for (let i = 0; i < L.glyphs.length; i++) ctx.fillText(L.glyphs[i], L.xs[i], L.base);
-  if (active === input) {
+  for (let i = 0; i < L.glyphs.length; i++) if (L.glyphs[i]) ctx.fillText(L.glyphs[i], L.xs[i], L.base);
+  if (focused) {
     // the caret: a low ^ where the next character will go
-    const col = (input.selectionEnd ?? 0) + L.off;
-    const cx = L.xs[col] + L.size * 0.1;
-    const top = L.base + L.size * 0.16, h = L.size * 0.34, w = L.size * 0.23;
-    ctx.strokeStyle = '#ffffff';
+    const col = input.selectionDirection === 'backward' ? a : b;
+    // (mid-text it drops just below the baseline so it doesn't sit on a glyph)
+    const atEnd = col >= L.glyphs.length - L.off;
+    const cx = L.cs[col] + (atEnd ? L.size * 0.29 : -L.size * 0.086);
+    const top = L.base + (atEnd ? -L.size * 0.1 : L.size * 0.16), h = L.size * 0.34, w = L.size * 0.23;
+    ctx.strokeStyle = live ? '#ffffff' : 'rgba(255,255,255,0.35)';
     ctx.lineWidth = Math.max(1.1, L.size * 0.062);
+    ctx.lineJoin = 'miter'; ctx.lineCap = 'butt';
     ctx.beginPath();
     ctx.moveTo(cx - w, top + h); ctx.lineTo(cx, top); ctx.lineTo(cx + w, top + h);
     ctx.stroke();
@@ -252,6 +339,8 @@ function drawScene(now: number) {
   ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, 0, 0);
   ctx.clearRect(0, 0, DW, DH);
 
+  ctx.save();
+  ctx.translate(-camX, 0);
   const r = S * 0.25;
   for (const n of graph.nodes) {
     const green = n.kind === 'accept' || sim.matched.has(n.id);
@@ -265,29 +354,37 @@ function drawScene(now: number) {
   particles.floor = DH - 3;
   particles.textRoom = DW * 0.86;
   particles.draw(ctx);
+  ctx.restore();
 
   drawLine(reInput);
   drawLine(strInput);
 
-  if (!usedRegexField) {
-    ctx.font = `300 14px ${FONT}`;
-    ctx.fillStyle = 'rgba(160, 170, 195, 0.32)';
-    ctx.textAlign = 'right';
-    ctx.fillText('type to match  ·  tab to edit the regex', DW - 24, DH - 22);
+  const narrow = W < 700;
+  const small = Math.max(14, 12.5 / zoom);
+  const typing = document.activeElement === reInput || document.activeElement === strInput;
+  const hint = coarse
+    ? (!typing ? 'tap anywhere to type' : !usedRegexField ? 'tap the regex to edit it' : '')
+    : (!usedRegexField ? 'type to match  ·  tab to edit the regex' : '');
+  ctx.textBaseline = 'alphabetic';
+  if (hint) {
+    ctx.font = `300 ${small}px ${FONT}`;
+    ctx.fillStyle = `rgba(160, 170, 195, ${coarse ? 0.55 : 0.32})`;
+    if (narrow) { ctx.textAlign = 'left'; ctx.fillText(hint, 16 / zoom, 30 / zoom); }
+    else { ctx.textAlign = 'right'; ctx.fillText(hint, DW - 24, DH - 22); }
   }
 
   // the explosiveness switch, top right
   const text = comical ? '\u{1F4A5} explosions: COMICAL' : '\u{1F4A5} explosions: normal';
-  ctx.font = `${comical ? 400 : 300} 14px ${FONT}`;
+  ctx.font = `${comical ? 400 : 300} ${small}px ${FONT}`;
   ctx.textAlign = 'right';
   const tw = ctx.measureText(text).width;
-  const tx = DW - 24, ty = 34;
-  toggleRect = { x: tx - tw - 12, y: ty - 14 * 1.4, w: tw + 24, h: 14 * 2.3 };
+  const tx = DW - (narrow ? 16 / zoom : 24), ty = narrow ? 30 / zoom : 34;
+  toggleRect = { x: tx - tw - 12, y: ty - small * 1.4, w: tw + 24, h: small * 2.3 };
   if (comical) {
     const pulse = 0.82 + 0.18 * Math.sin(now / 160);
     ctx.fillStyle = `rgba(255, ${150 + 50 * pulse | 0}, 70, ${pulse})`;
   } else {
-    ctx.fillStyle = `rgba(160, 170, 195, ${toggleHover ? 0.95 : 0.45})`;
+    ctx.fillStyle = `rgba(160, 170, 195, ${toggleHover ? 0.95 : coarse ? 0.6 : 0.45})`;
   }
   ctx.fillText(text, tx, ty);
 
@@ -301,7 +398,7 @@ function drawScene(now: number) {
   if (page !== pageTint) { pageTint = page; document.documentElement.style.background = document.body.style.background = page; }
 
   // screen shake: the page behind the canvases is the same colour, so they can just be shoved around
-  const sh = particles.shake;
+  const sh = particles.shake * Math.min(1, zoom / 0.9);
   const tf = sh > 0.3
     ? `translate(${((Math.random() * 2 - 1) * sh).toFixed(1)}px, ${((Math.random() * 2 - 1) * sh).toFixed(1)}px) rotate(${((Math.random() * 2 - 1) * sh * 0.0007).toFixed(4)}rad)`
     : '';
@@ -316,13 +413,19 @@ function fxDemo(x: number, y: number) {
   blast(x, y, 700 * k, 900 * k);
 }
 
-function focusField(f: HTMLInputElement) {
+function focusField(f: HTMLInputElement, gesture = false) {
   active = f;
   if (f === reInput) usedRegexField = true;
-  if (document.activeElement !== f) f.focus({ preventScroll: true });
+  if (gesture && coarse && !keyboardUp()) {
+    // a soft keyboard only opens for a fresh focus() made inside a tap
+    f.blur();
+    f.focus({ preventScroll: true });
+  } else if (document.activeElement !== f) {
+    f.focus({ preventScroll: true });
+  }
 }
 
-strInput.addEventListener('input', () => sim.setText(strInput.value));
+strInput.addEventListener('input', () => { camManual = false; sim.setText(strInput.value); syncUrl(); });
 reInput.addEventListener('input', onRegexChange);
 
 window.addEventListener('keydown', (e) => {
@@ -331,48 +434,99 @@ window.addEventListener('keydown', (e) => {
     focusField(active === strInput ? reInput : strInput);
     return;
   }
+  if (e.key === 'Enter') { e.preventDefault(); return; }
   if (document.activeElement !== active) focusField(active);
 });
 
+const overLine = (L: Line, y: number) => Math.abs(y - (L.base - L.size * 0.3)) < 38;
 const inToggle = (x: number, y: number) =>
   x >= toggleRect.x && x <= toggleRect.x + toggleRect.w && y >= toggleRect.y && y <= toggleRect.y + toggleRect.h;
 
+// drag to pan (when the machine overflows), tap/click to focus a line
+let drag: { id: number; x0: number; cam0: number; moved: boolean } | null = null;
+let suppressClick = false;
+
 uiCanvas.addEventListener('mousedown', (e) => e.preventDefault()); // keep the hidden input focused
-uiCanvas.addEventListener('mousemove', (e) => {
-  toggleHover = inToggle(e.clientX / zoom, e.clientY / zoom);
-  uiCanvas.style.cursor = toggleHover ? 'pointer' : 'default';
+uiCanvas.addEventListener('pointerdown', (e) => {
+  drag = { id: e.pointerId, x0: e.clientX, cam0: camX, moved: false };
+  suppressClick = false;
 });
+uiCanvas.addEventListener('pointermove', (e) => {
+  if (drag && drag.id === e.pointerId && camMax > 0) {
+    const dx = e.clientX - drag.x0;
+    if (!drag.moved && Math.abs(dx) > 6) {
+      drag.moved = true;
+      uiCanvas.setPointerCapture(e.pointerId);
+    }
+    if (drag.moved) { camManual = true; camX = clamp(drag.cam0 - dx / zoom, 0, camMax); }
+  }
+  const x = e.clientX / zoom, y = e.clientY / zoom;
+  toggleHover = inToggle(x, y);
+  uiCanvas.style.cursor = drag?.moved ? 'grabbing' : toggleHover ? 'pointer'
+    : overLine(lineFor(reInput), y) || overLine(lineFor(strInput), y) ? 'text' : 'default';
+});
+const endDrag = (e: PointerEvent) => {
+  if (drag && drag.id === e.pointerId) { suppressClick = drag.moved; drag = null; }
+};
+uiCanvas.addEventListener('pointerup', endDrag);
+uiCanvas.addEventListener('pointercancel', endDrag);
+
 uiCanvas.addEventListener('click', (e) => {
+  if (suppressClick) { suppressClick = false; return; }
   const x = e.clientX / zoom, y = e.clientY / zoom;
   if (inToggle(x, y)) {
     setComical(!comical);
     // a taste of what you just signed up for
-    if (comical) fxDemo(toggleRect.x + toggleRect.w * 0.3, toggleRect.y + toggleRect.h / 2 + 150 * Math.max(0.6, unit()));
+    if (comical) fxDemo(camX + toggleRect.x + toggleRect.w * 0.3, toggleRect.y + toggleRect.h / 2 + 150 * Math.max(0.6, unit()));
+    return;
   }
-  focusField(active);
+  const lr = lineFor(reInput), ls = lineFor(strInput);
+  const onRe = overLine(lr, y), onStr = !onRe && overLine(ls, y);
+  const f = onRe ? reInput : onStr ? strInput : active;
+  focusField(f, true);
+  if (onRe || onStr) {
+    const L = onRe ? lr : ls;
+    let col = 0;
+    while (col < L.glyphs.length && x > (L.xs[col] + L.xs[col + 1]) / 2) col++;
+    const p = clamp(col - L.off, 0, f.value.length);
+    f.setSelectionRange(p, p);
+  }
 });
-window.addEventListener('focus', () => focusField(active));
+window.addEventListener('focus', () => { if (!coarse) focusField(active); });
 window.addEventListener('resize', resize);
+window.visualViewport?.addEventListener('resize', resize);
+window.visualViewport?.addEventListener('scroll', resize);
 
 // ---- boot ------------------------------------------------------------------
 
-reInput.value = DEFAULT_RE;
 resize();
-setGraph(compile(reInput.value));
-focusField(strInput);
+try {
+  setGraph(compile(reInput.value));
+} catch {
+  reError = true;
+  setGraph(compile(DEFAULT_RE));
+}
+strInput.setSelectionRange(strInput.value.length, strInput.value.length);
+if (!coarse) focusField(strInput); // on touch devices, wait for a tap (it brings up the keyboard)
 
+const timeScale = +(params.get('slow') ?? 1) || 1; // debugging aid: ?slow=0.2
 let last = performance.now();
 let boltTime = 17;
 function frame(now: number) {
-  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)) * timeScale;
   last = now;
   sim.update(dt);
   particles.update(dt);
+  if (!drag?.moved && !camManual) camX += (camTarget() - camX) * (1 - Math.exp(-7 * dt));
+  camX = clamp(camX, 0, camMax);
   updateKicks(dt);
   boltTime += dt * (1 + 3.5 * particles.surge); // bolts thrash faster while things are blowing up
-  lightning.draw(boltTime, DW, DH, 0, 0, particles.surge);
+  lightning.draw(boltTime, DW, DH, camX, 0, particles.surge);
   drawScene(now);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 document.fonts?.load(`300 30px ${FONT}`).then(() => { widths.clear(); fontReady = true; }, () => { fontReady = true; });
+
+// handy for poking at things from the console
+(window as any).__app = { get sim() { return sim; }, get graph() { return graph; }, particles };
