@@ -1,12 +1,14 @@
 import '@fontsource/roboto/latin-300.css';
-import { compile, layout, type Graph, type GNode } from './regex';
+import '@fontsource/roboto/latin-400.css';
+import '@fontsource/roboto/greek-300.css'; // for the Σ on implicit nodes
+import { compile, layout, LOOP_RISE, type Graph, type GNode } from './regex';
 import { Lightning } from './lightning';
 import { Particles } from './particles';
 import { FLASH_TIME, Sim, type Fx } from './sim';
 
 const FONT = 'Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif';
 const REF_S = 121.3; // node spacing in the reference layout
-const DEFAULT_RE = 'hi (foo|bar|baz) !+';
+const DEFAULT_RE = '^hi (foo|bar|baz) !+$';
 
 const glCanvas = document.getElementById('gl') as HTMLCanvasElement;
 const uiCanvas = document.getElementById('ui') as HTMLCanvasElement;
@@ -21,7 +23,8 @@ const particles = new Particles();
 
 let graph: Graph;
 let sim: Sim;
-let reError = false;
+let reError = '';                   // why the regex doesn't parse (the last good machine stays up)
+let spans: [number, number][] = []; // the parts of the line egrep would colour in
 let active: HTMLInputElement = strInput;
 let usedRegexField = false;
 let fontReady = false;
@@ -124,6 +127,7 @@ function setGraph(g: Graph) {
   sim = new Sim(graph, fx, unit);
   sim.replay(strInput.value);
   sim.snap();
+  spans = sim.spans(strInput.value);
   focusX = graph.nodes[graph.starts[0]].x;
   camManual = false;
   camX = camTarget();
@@ -139,11 +143,14 @@ function relayout() {
   // doesn't fit at that size, the camera pans instead
   const minS = Math.min(REF_S, 58 / zoom);
   S = Math.min(REF_S, Math.max((DW - 2 * marginX) / Math.max(1, graph.cols - 1), minS));
-  if (graph.rows > 1) S = Math.min(S, Math.max((DH - below - 74) / (graph.rows - 1), 34 / zoom));
+  // headroom over the top row: a cursor, or a self-loop if one sits up there
+  const loopOnTop = graph.edges.some((e) => e.from === e.to && graph.nodes[e.from].row === graph.rows - 1);
+  const head = loopOnTop ? LOOP_RISE + 0.2 : 0.372;
+  if (graph.rows > 1) S = Math.min(S, Math.max((DH - below - 38) / (graph.rows - 1 + head), 34 / zoom));
 
   // the reference frame is 1386x720 with the baseline 253 above the bottom;
   // taller windows keep that bottom-heavy feel instead of hugging the floor
-  const above = (graph.rows - 1) * S + S * 0.372 + 14;
+  const above = (graph.rows - 1 + head) * S + 14;
   baseline = Math.max(Math.min(DH - below, (DH - above - below) / 2 + above + 83 * roomy), above);
 
   const graphW = (graph.cols - 1) * S;
@@ -155,14 +162,12 @@ function relayout() {
 
 function camTarget(): number {
   if (!camMax) return 0;
-  let lo = Infinity, hi = -Infinity;
-  for (const c of sim.cursors) {
-    const x = graph.nodes[c.node].x;
-    lo = Math.min(lo, x); hi = Math.max(hi, x);
-  }
-  // no live threads: stay where the last one died
-  if (lo <= hi) focusX = hi - lo > DW * 0.7 ? lo + DW * 0.3 : (lo + hi) / 2;
-  return clamp(focusX - DW * 0.47, 0, camMax);
+  // follow the thread that has got furthest (an unanchored search always
+  // keeps one parked at the start); with none left, stay where the last one died
+  let hi = -Infinity;
+  for (const c of sim.cursors) hi = Math.max(hi, graph.nodes[c.node].x);
+  if (hi > -Infinity) focusX = hi;
+  return clamp(focusX - DW * 0.6, 0, camMax);
 }
 
 let tallest = 0; // tallest viewport seen: lets us tell when a soft keyboard is up
@@ -193,10 +198,10 @@ function resize() {
 function onRegexChange() {
   try {
     const g = compile(reInput.value);
-    reError = false;
+    reError = '';
     setGraph(g);
-  } catch {
-    reError = true; // keep showing the last good machine
+  } catch (err) {
+    reError = err instanceof Error ? err.message : 'invalid regex';
   }
   syncUrl();
 }
@@ -274,8 +279,26 @@ function drawLine(input: HTMLInputElement) {
     ctx.fillStyle = 'rgba(40, 200, 220, 0.28)';
     ctx.fillRect(L.xs[a] - 1, L.base - L.size * 0.92, L.xs[b] - L.xs[a], L.size * 1.22);
   }
-  ctx.fillStyle = isRe && reError ? '#ff8a73' : '#ffffff';
-  for (let i = 0; i < L.glyphs.length; i++) if (L.glyphs[i]) ctx.fillText(L.glyphs[i], L.xs[i], L.base);
+  ctx.fillStyle = isRe && reError ? ERROR : '#ffffff';
+  let span = 0, hot = false;
+  for (let i = 0; i < L.glyphs.length; i++) {
+    if (!L.glyphs[i]) continue;
+    if (!isRe) {
+      // matched text in bold red, the way egrep --color prints it
+      while (span < spans.length && spans[span][1] <= i) span++;
+      const inside = span < spans.length && spans[span][0] <= i;
+      if (inside !== hot) {
+        hot = inside;
+        ctx.fillStyle = hot ? MATCH : '#ffffff';
+        ctx.font = `${hot ? 400 : 300} ${L.size}px ${FONT}`;
+      }
+    }
+    ctx.fillText(L.glyphs[i], L.xs[i], L.base);
+  }
+  if (isRe && reError) {
+    ctx.font = `300 ${Math.max(15, 12.5 / zoom)}px ${FONT}`;
+    ctx.fillText(reError, L.x, L.base + Math.min(30, gapStr * 0.42), DW - 2 * L.x);
+  }
   if (focused) {
     // the caret: a low ^ where the next character will go
     const col = input.selectionDirection === 'backward' ? a : b;
@@ -300,6 +323,7 @@ const CYAN: Pal = { outer: [26, 204, 226], inner: [27, 205, 220], line: [13, 139
 const GREEN: Pal = { outer: [20, 255, 112], inner: [27, 250, 111], line: [14, 196, 88] };
 const CURSOR: Pal = { outer: [26, 208, 220], inner: [24, 205, 217], line: [15, 150, 169] };
 const HOT: RGB = [250, 255, 214];
+const ERROR = '#ff8a73', MATCH = '#ff4f45';
 
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const css = (c: RGB, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
@@ -369,7 +393,7 @@ function drawScene(now: number) {
   if (hint) {
     ctx.font = `300 ${small}px ${FONT}`;
     ctx.fillStyle = `rgba(160, 170, 195, ${coarse ? 0.55 : 0.32})`;
-    if (narrow) { ctx.textAlign = 'left'; ctx.fillText(hint, 16 / zoom, 30 / zoom); }
+    if (narrow) { ctx.textAlign = 'left'; ctx.fillText(hint, 16 / zoom, 62 / zoom); } // under the corner links
     else { ctx.textAlign = 'right'; ctx.fillText(hint, DW - 24, DH - 22); }
   }
 
@@ -425,7 +449,12 @@ function focusField(f: HTMLInputElement, gesture = false) {
   }
 }
 
-strInput.addEventListener('input', () => { camManual = false; sim.setText(strInput.value); syncUrl(); });
+strInput.addEventListener('input', () => {
+  camManual = false;
+  sim.setText(strInput.value);
+  spans = sim.spans(strInput.value);
+  syncUrl();
+});
 reInput.addEventListener('input', onRegexChange);
 
 window.addEventListener('keydown', (e) => {
@@ -502,8 +531,8 @@ window.visualViewport?.addEventListener('scroll', resize);
 resize();
 try {
   setGraph(compile(reInput.value));
-} catch {
-  reError = true;
+} catch (err) {
+  reError = err instanceof Error ? err.message : 'invalid regex';
   setGraph(compile(DEFAULT_RE));
 }
 strInput.setSelectionRange(strInput.value.length, strInput.value.length);

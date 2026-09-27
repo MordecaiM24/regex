@@ -2,16 +2,19 @@
 // fragment shader draws a glowing iso-line of an animated noise field in
 // ribbon space (u = arc length, y = signed distance across).
 
-import { bez, type Graph } from './regex';
+import { bez, type Curve, type Graph } from './regex';
 
 const VERT = `#version 300 es
 in vec2 aPos;
 in vec4 aData; // u (arc length), y (across), length, seed
+in float aAmp; // how wild this bolt is (self-loops are kept tidy)
 uniform vec2 uView;   // design-space size
 uniform vec2 uCam;    // camera offset
 out vec4 vData;
+out float vAmp;
 void main() {
   vData = aData;
+  vAmp = aAmp;
   vec2 c = (aPos - uCam) / uView * 2.0 - 1.0;
   gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
 }`;
@@ -19,6 +22,7 @@ void main() {
 const FRAG = `#version 300 es
 precision highp float;
 in vec4 vData;
+in float vAmp;
 uniform float uTime;
 uniform float uHalf;  // ribbon half width
 uniform float uUnit;  // size unit (1 == reference layout)
@@ -94,7 +98,7 @@ void main() {
   float small  = zigzag(u / 8.5 - seed * 5.0, seed + 4.0, t * 1.25 + 7.0);
   // a little y-dependence makes the iso-line pinch, fatten and shed islands
   float curl   = snoise(vec3(u * 0.034 + seed * 3.1, y * 0.036 + seed, t * 0.9));
-  float f = y - (wander * 5.0 + big * 24.0 + small * 19.0 * mix(gate, 1.0, min(uBoost, 1.0)) + curl * 10.0) * env * (1.0 + 0.55 * uBoost);
+  float f = y - (wander * 5.0 + big * 24.0 + small * 19.0 * mix(gate, 1.0, min(uBoost, 1.0)) + curl * 10.0) * env * vAmp * (1.0 + 0.55 * uBoost);
   float d = abs(f);
 
   // thickness breathes along the bolt
@@ -137,6 +141,7 @@ export class Lightning {
     gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG));
     gl.bindAttribLocation(prog, 0, 'aPos');
     gl.bindAttribLocation(prog, 1, 'aData');
+    gl.bindAttribLocation(prog, 2, 'aAmp');
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link error');
     this.prog = prog;
@@ -151,9 +156,11 @@ export class Lightning {
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 28, 0);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 8);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24);
   }
 
   /**
@@ -169,29 +176,32 @@ export class Lightning {
     for (const e of g.edges) {
       // sample the curve
       const pts: { x: number; y: number }[] = [];
-      let c = e;
+      let c: Curve = e;
       if (off) {
         const ax = off[e.from * 2], ay = off[e.from * 2 + 1], bx = off[e.to * 2], by = off[e.to * 2 + 1];
-        c = { ...e, ax: e.ax + ax, ay: e.ay + ay, bx: e.bx + bx, by: e.by + by, cx: e.cx + (ax + bx) / 2, cy: e.cy + (ay + by) / 2 };
+        const mx = (ax + bx) / 2, my = (ay + by) / 2;
+        c = { ...e, ax: e.ax + ax, ay: e.ay + ay, bx: e.bx + bx, by: e.by + by, cx: e.cx + mx, cy: e.cy + my };
+        if (e.c2x !== undefined && e.c2y !== undefined) { c.c2x = e.c2x + mx; c.c2y = e.c2y + my; }
       }
       for (let i = 0; i <= N; i++) pts.push(bez(c, i / N));
       const arc = [0];
       for (let i = 1; i <= N; i++) arc.push(arc[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
       const len = arc[N];
       const seed = ((e.id * 0.6180339887) % 1) * 10 + 1;
+      const amp = e.from === e.to ? 0.45 : 1;
       const side = (i: number, s: number) => {
         const a = pts[Math.max(0, i - 1)], b = pts[Math.min(N, i + 1)];
         const tx = b.x - a.x, ty = b.y - a.y, tl = Math.hypot(tx, ty) || 1;
         // normal points "up" for a left-to-right edge
         const nx = ty / tl, ny = -tx / tl;
-        return [pts[i].x + nx * this.half * s, pts[i].y + ny * this.half * s, arc[i], this.half * s, len, seed];
+        return [pts[i].x + nx * this.half * s, pts[i].y + ny * this.half * s, arc[i], this.half * s, len, seed, amp];
       };
       for (let i = 0; i < N; i++) {
         const a0 = side(i, -1), a1 = side(i, 1), b0 = side(i + 1, -1), b1 = side(i + 1, 1);
         verts.push(...a0, ...a1, ...b0, ...b0, ...a1, ...b1);
       }
     }
-    this.count = verts.length / 6;
+    this.count = verts.length / 7;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
   }

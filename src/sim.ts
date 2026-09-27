@@ -1,7 +1,7 @@
 // Thread simulation: one big "cursor" per live NFA thread, sitting on the node
 // that will consume the next character.
 
-import { bez, type GEdge, type Graph, type GNode } from './regex';
+import { bez, type Curve, type GEdge, type Graph, type GNode } from './regex';
 
 /** What the simulation tells the effects layer about. */
 export interface Fx {
@@ -11,13 +11,12 @@ export interface Fx {
   wipeout?(): void;                     // the last live thread just died
 }
 
-interface Seg { ax: number; ay: number; cx: number; cy: number; bx: number; by: number; }
 
 export interface Cursor {
   node: number;
   x: number; y: number;   // drawn position (chases the target point)
   tx: number; ty: number; // target point, runs along the queued path
-  segs: Seg[];
+  segs: Curve[];
   t: number;
   scale: number;
   ghost: boolean;         // visual only: disappears once it arrives
@@ -100,19 +99,24 @@ export class Sim {
     this.text = text;
   }
 
+  /** Can a thread sitting on `n` consume `ch`? (A sticky accept state swallows anything.) */
+  private eats(n: GNode, ch: string) {
+    return n.kind === 'accept' ? this.g.sticky : n.test!(ch);
+  }
+
   /** Consume one character, with full fanfare. */
   private step(ch: string) {
     const g = this.g;
     const alive = this.cursors.length;
     const claimed = new Map<number, Cursor>();
-    const sitting = this.cursors.find((c) => c.node === g.accept);
     const next: Cursor[] = [];
+    const stuck: Cursor[] = [];
     for (const c of this.cursors) {
-      if (c === sitting) continue;
       const n = g.nodes[c.node];
-      if (!n.test!(ch)) { this.kill(n); continue; }
+      if (!this.eats(n, ch)) { stuck.push(c); continue; }
       this.matched.add(n.id);
-      this.fx.match?.(n);
+      const quiet = n.kind === 'accept' || n.implicit !== undefined; // the Σ loops just tick over
+      if (!quiet) this.fx.match?.(n);
       const targets = this.closure(n.out, this.matched);
       const fresh = targets.filter((t) => !claimed.has(t.target));
       if (!fresh.length) {
@@ -125,7 +129,7 @@ export class Sim {
       c.segs.push(...main.path);
       claimed.set(main.target, c);
       next.push(c);
-      if (main.target === g.accept) this.fx.splash(n.x, n.y);
+      if (main.target === g.accept && !quiet) this.fx.splash(n.x, n.y);
       for (const t of fresh.slice(1)) {
         // forked threads appear where their path leaves the main one
         let i = 0;
@@ -135,18 +139,21 @@ export class Sim {
         nc.segs.push(...t.path.slice(i));
         claimed.set(t.target, nc);
         next.push(nc);
-        if (t.target === g.accept) this.fx.splash(from.x, from.y);
+        if (t.target === g.accept && !quiet) this.fx.splash(from.x, from.y);
       }
     }
-    if (sitting) {
-      const arriving = claimed.get(g.accept);
+    for (const c of stuck) {
+      const arriving = claimed.get(c.node);
       if (arriving) {
-        // still matching: the new arrival merges into the cursor already there
-        next[next.indexOf(arriving)] = sitting;
+        // its place is immediately retaken (a loop feeding it, or the search
+        // starting over): nothing has really changed, so the cursor stays
+        // put and the new arrival merges into it
+        next[next.indexOf(arriving)] = c;
+        claimed.set(c.node, c);
         arriving.ghost = true;
         this.ghosts.push(arriving);
       } else {
-        this.kill(g.nodes[g.accept]);
+        this.kill(g.nodes[c.node]);
       }
     }
     this.cursors = next;
@@ -162,7 +169,7 @@ export class Sim {
       const nextSet: number[] = [];
       for (const id of active) {
         const n = g.nodes[id];
-        if (n.kind === 'accept' || !n.test!(ch)) continue;
+        if (!this.eats(n, ch)) continue;
         matched.add(id);
         for (const t of this.closure(n.out, matched)) if (!nextSet.includes(t.target)) nextSet.push(t.target);
       }
@@ -191,6 +198,44 @@ export class Sim {
     }
     for (const c of free) { c.fade = true; this.ghosts.push(c); }
     this.cursors = keep;
+  }
+
+  /**
+   * What egrep would colour in: the leftmost-longest matches of the pattern
+   * itself (without the implicit Σ loops), as [start, end) UTF-16 offsets.
+   */
+  spans(text: string): [number, number][] {
+    const g = this.g;
+    const scratch = new Set<number>();
+    const real = (id: number) => g.nodes[id].kind === 'char' && !g.nodes[id].implicit;
+    const out: [number, number][] = [];
+    const chars = Array.from(text);
+    const offs = [0];
+    for (const ch of chars) offs.push(offs[offs.length - 1] + ch.length);
+
+    // where a match may begin: anywhere via a leading Σ, or only at 0 via `^`
+    const later = this.closure(g.nodes.filter((n) => n.implicit === 'pre').flatMap((n) => n.out), scratch).map((t) => t.target);
+    const first = this.initial(scratch);
+    for (let i = 0; i <= chars.length;) {
+      let active = i === 0 ? first : later;
+      let end = -1;
+      for (let j = i; ; j++) {
+        // the pattern is satisfied here if a thread has come out the far side
+        const done = active.some((id) => g.nodes[id].implicit === 'post'
+          || (id === g.accept && (g.sticky || j === chars.length)));
+        if (done) end = j;
+        if (j === chars.length) break;
+        const nextSet = new Set<number>();
+        for (const id of active) {
+          if (!real(id) || !g.nodes[id].test!(chars[j])) continue;
+          for (const t of this.closure(g.nodes[id].out, scratch)) nextSet.add(t.target);
+        }
+        if (!nextSet.size) break;
+        active = [...nextSet];
+      }
+      if (end > i) { out.push([offs[i], offs[end]]); i = end; } else i++;
+    }
+    return out;
   }
 
   /** Positions changed (resize / relayout): snap everything home. */
