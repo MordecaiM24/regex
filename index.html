@@ -19,9 +19,11 @@
       }
       #links a { display: block; line-height: 0; color: #c3cad9; opacity: 0.5; transition: opacity 0.15s; }
       #links a:hover, #links a:focus-visible { opacity: 1; }
-      /* the M is a one-colour SVG, used as a mask so it takes the same colour as the GitHub mark */
+      /* The M is a one-colour SVG, used as a mask so it takes the same colour as the GitHub mark.
+         It is built from 8x16 tiles in a 96x112 box, so at exactly a quarter size every tile
+         edge lands on a whole pixel and the tiles join without seams. */
       #links .m {
-        display: block; width: 26px; height: 30px; background: currentColor;
+        display: block; width: 24px; height: 28px; background: currentColor;
         -webkit-mask: url(/m-logo.svg) center / contain no-repeat; mask: url(/m-logo.svg) center / contain no-repeat;
       }
       .field {
